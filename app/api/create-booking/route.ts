@@ -175,46 +175,76 @@ export async function POST(request: NextRequest) {
       clientId = newClient.id
     }
 
-    // 2. Find existing lead by email (should already exist from first booking step)
+    // 2. Resolve lead: prefer session leadId, otherwise match by email/phone for this business
     let resolvedLeadId: string | null = null
 
-    const { data: existingLead } = await supabase
-      .from('leads')
-      .select('id')
-      .eq('business_id', businessId)
-      .ilike('email', customerEmailNormalized)
-      .limit(1)
-      .maybeSingle()
-
-    if (existingLead) {
-      resolvedLeadId = existingLead.id
-    } else {
-      console.warn('No lead found for email:', customerEmailNormalized)
-      const { data: newLead } = await supabase
+    if (leadId) {
+      const { data: sessionLead } = await supabase
         .from('leads')
-        .insert({
-          business_id: businessId,
-          name: customer.name,
-          email: customerEmailNormalized,
-          phone: customer.phone || null,
-          status: 'booked',
-        })
         .select('id')
-        .single()
+        .eq('id', leadId)
+        .eq('business_id', businessId)
+        .maybeSingle()
 
-      if (newLead) {
-        resolvedLeadId = newLead.id
-        try {
-          const { checkAndEnrollSequences } = await import('@/lib/actions/sequences')
-          await checkAndEnrollSequences(newLead.id, 'booking_abandoned', undefined, { businessId, supabase })
-        } catch (e) {
-          console.error('Error enrolling new lead in sequences:', e)
-        }
-        try {
-          const { checkAndEnrollSequences } = await import('@/lib/actions/sequences')
-          await checkAndEnrollSequences(newLead.id, 'new_lead', undefined, { businessId, supabase })
-        } catch (e) {
-          console.error('Error enrolling lead in new_lead sequences:', e)
+      if (sessionLead) {
+        resolvedLeadId = sessionLead.id
+      } else {
+        console.warn('[create-booking] body.leadId not found for business:', leadId)
+      }
+    } else {
+      let fallbackQuery = supabase
+        .from('leads')
+        .select('id')
+        .eq('business_id', businessId)
+        .not('status', 'in', '(booked,converted,lost)')
+        .order('created_at', { ascending: false })
+        .limit(1)
+
+      if (customerEmailNormalized && customer.phone) {
+        fallbackQuery = fallbackQuery.or(
+          `email.ilike."${customerEmailNormalized}",phone.eq."${customer.phone}"`
+        )
+      } else if (customerEmailNormalized) {
+        fallbackQuery = fallbackQuery.ilike('email', customerEmailNormalized)
+      } else if (customer.phone) {
+        fallbackQuery = fallbackQuery.eq('phone', customer.phone)
+      }
+
+      const { data: existingLead } =
+        customerEmailNormalized || customer.phone
+          ? await fallbackQuery.maybeSingle()
+          : { data: null }
+
+      if (existingLead) {
+        resolvedLeadId = existingLead.id
+      } else {
+        console.warn('No lead found for email/phone:', customerEmailNormalized, customer.phone)
+        const { data: newLead } = await supabase
+          .from('leads')
+          .insert({
+            business_id: businessId,
+            name: customer.name,
+            email: customerEmailNormalized,
+            phone: customer.phone || null,
+            status: 'booked',
+          })
+          .select('id')
+          .single()
+
+        if (newLead) {
+          resolvedLeadId = newLead.id
+          try {
+            const { checkAndEnrollSequences } = await import('@/lib/actions/sequences')
+            await checkAndEnrollSequences(newLead.id, 'booking_abandoned', undefined, { businessId, supabase })
+          } catch (e) {
+            console.error('Error enrolling new lead in sequences:', e)
+          }
+          try {
+            const { checkAndEnrollSequences } = await import('@/lib/actions/sequences')
+            await checkAndEnrollSequences(newLead.id, 'new_lead', undefined, { businessId, supabase })
+          } catch (e) {
+            console.error('Error enrolling lead in new_lead sequences:', e)
+          }
         }
       }
     }
@@ -489,8 +519,8 @@ export async function POST(request: NextRequest) {
       vehicle_condition: body.conditionLabel || body.condition || null,
     }
 
-    let leadIdFinal: string | null = resolvedLeadId || leadId || null
-    let leadUpdatedFromBodyOrResolved = false
+    // Always mark booked / sync photos against the same ID used for jobs.lead_id
+    let leadIdFinal: string | null = resolvedLeadId
 
     const updateLeadWithRetry = async (targetLeadId: string) => {
       const { data: updated, error: err } = await supabase
@@ -527,37 +557,39 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      // When resolvedLeadId is null but body sent leadId, try updating that lead first
-      if (!resolvedLeadId && leadId) {
-        const { data: updatedLead, error: bodyUpdateError } = await updateLeadWithRetry(leadId)
-        if (!bodyUpdateError && updatedLead) {
-          leadIdFinal = updatedLead.id
-          leadUpdatedFromBodyOrResolved = true
-        }
-      }
-
-      if (!leadUpdatedFromBodyOrResolved && (resolvedLeadId || leadId)) {
-        const leadToUpdate = resolvedLeadId || leadId
-        const { data: updatedLead, error: updateError } = await updateLeadWithRetry(leadToUpdate)
+      if (resolvedLeadId) {
+        const { data: updatedLead, error: updateError } = await updateLeadWithRetry(resolvedLeadId)
         if (updateError) {
-          leadIdFinal = resolvedLeadId || null
+          leadIdFinal = resolvedLeadId
         } else {
-          leadIdFinal = updatedLead?.id || leadToUpdate
+          leadIdFinal = updatedLead?.id || resolvedLeadId
         }
       }
 
-      // If no lead or update failed, try to find existing lead by email and update it (avoid leaving lead as "new")
-      if (!leadIdFinal) {
-        if (customerEmailNormalized) {
-          const { data: existingLead } = await supabase
+      // Only when no session leadId was provided and resolution found nothing:
+      // try email/phone match or create a booking lead. Never pick a different lead
+      // when body.leadId was supplied.
+      if (!leadIdFinal && !leadId) {
+        if (customerEmailNormalized || customer.phone) {
+          let existingQuery = supabase
             .from('leads')
             .select('id')
             .eq('business_id', businessId)
-            .ilike('email', customerEmailNormalized)
-            .neq('status', 'booked')
-            .is('job_id', null)
+            .not('status', 'in', '(booked,converted,lost)')
+            .order('created_at', { ascending: false })
             .limit(1)
-            .maybeSingle()
+
+          if (customerEmailNormalized && customer.phone) {
+            existingQuery = existingQuery.or(
+              `email.ilike."${customerEmailNormalized}",phone.eq."${customer.phone}"`
+            )
+          } else if (customerEmailNormalized) {
+            existingQuery = existingQuery.ilike('email', customerEmailNormalized)
+          } else if (customer.phone) {
+            existingQuery = existingQuery.eq('phone', customer.phone)
+          }
+
+          const { data: existingLead } = await existingQuery.maybeSingle()
 
           if (existingLead?.id) {
             const { data: updatedLead, error: updateExistingError } = await supabase

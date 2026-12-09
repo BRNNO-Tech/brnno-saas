@@ -19,6 +19,7 @@ import { getClients, addClient } from '@/lib/actions/clients'
 import { getServices } from '@/lib/actions/services'
 import { toast } from 'sonner'
 import { useOpenNewJob } from '@/lib/contexts/open-new-job-context'
+import { createClient } from '@/lib/supabase/client'
 
 type Client = { id: string; name: string }
 type Service = { id: string; name: string; price?: number; base_duration?: number; duration_minutes?: number; estimated_duration?: number }
@@ -40,6 +41,11 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
   const [newClientName, setNewClientName] = useState('')
   const [newClientPhone, setNewClientPhone] = useState('')
   const [newClientEmail, setNewClientEmail] = useState('')
+  const [clientVehicles, setClientVehicles] = useState<any[]>([])
+  const [vehicleYear, setVehicleYear] = useState('')
+  const [vehicleMake, setVehicleMake] = useState('')
+  const [vehicleModel, setVehicleModel] = useState('')
+  const [vehicleColor, setVehicleColor] = useState('')
   const formRef = useRef<HTMLFormElement>(null)
   const lastJobRequestSeen = useRef(0)
 
@@ -71,6 +77,43 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
     if (open) load()
   }, [open])
 
+  useEffect(() => {
+    if (!selectedClientId) {
+      setClientVehicles([])
+      return
+    }
+    setClientVehicles([])
+
+    async function loadVehicles() {
+      try {
+        const supabase = createClient()
+        const { data: client } = await supabase
+          .from('clients')
+          .select('user_id')
+          .eq('id', selectedClientId)
+          .single()
+
+        if (!client?.user_id) {
+          setClientVehicles([])
+          return
+        }
+
+        const { data: vehicles } = await supabase
+          .from('customer_vehicles')
+          .select('*')
+          .eq('user_id', client.user_id)
+          .order('created_at', { ascending: false })
+
+        setClientVehicles(vehicles || [])
+      } catch (e) {
+        console.error('Failed to load client vehicles:', e)
+        setClientVehicles([])
+      }
+    }
+
+    loadVehicles()
+  }, [selectedClientId])
+
   function resetClientState() {
     setSelectedClientId('')
     setSelectedServiceId('')
@@ -78,6 +121,11 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
     setNewClientName('')
     setNewClientPhone('')
     setNewClientEmail('')
+    setClientVehicles([])
+    setVehicleYear('')
+    setVehicleMake('')
+    setVehicleModel('')
+    setVehicleColor('')
   }
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -292,12 +340,38 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
 
             <div className="space-y-4 rounded-lg border border-[var(--dash-border)] p-4 bg-[var(--dash-surface)]/50">
               <h4 className="font-dash-condensed font-bold text-[11px] uppercase tracking-wider text-[var(--dash-text-muted)]">Vehicle</h4>
+              {clientVehicles.length > 0 && (
+                <div className="mb-3">
+                  <Label className="font-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-text-muted)]">Saved Vehicles</Label>
+                  <select
+                    onChange={(e) => {
+                      const vehicle = clientVehicles.find(v => v.id === e.target.value)
+                      if (vehicle) {
+                        setVehicleYear(String(vehicle.year ?? ''))
+                        setVehicleMake(vehicle.make || '')
+                        setVehicleModel(vehicle.model || '')
+                        setVehicleColor(vehicle.color || '')
+                      }
+                    }}
+                    className="mt-1 block w-full rounded-md border border-[var(--dash-border)] bg-[var(--dash-surface)] px-3 py-2 font-dash-mono text-[12px] text-[var(--dash-text)] focus:border-[var(--dash-amber)] focus:outline-none"
+                  >
+                    <option value="">Select a saved vehicle...</option>
+                    {clientVehicles.map(v => (
+                      <option key={v.id} value={v.id}>
+                        {[v.year, v.make, v.model, v.color].filter(Boolean).join(' ')}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="vehicle_year" className="font-dash-mono text-[10px] uppercase tracking-wider text-[var(--dash-text-muted)]">Year</Label>
                   <Input
                     id="vehicle_year"
                     name="vehicle_year"
+                    value={vehicleYear}
+                    onChange={(e) => setVehicleYear(e.target.value)}
                     placeholder="2024"
                     className="mt-1 border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-text)] placeholder:text-[var(--dash-text-muted)] focus-visible:border-[var(--dash-amber)] focus-visible:ring-[var(--dash-amber)] font-dash-mono text-[12px]"
                   />
@@ -307,6 +381,8 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
                   <Input
                     id="vehicle_make"
                     name="vehicle_make"
+                    value={vehicleMake}
+                    onChange={(e) => setVehicleMake(e.target.value)}
                     placeholder="Honda"
                     className="mt-1 border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-text)] placeholder:text-[var(--dash-text-muted)] focus-visible:border-[var(--dash-amber)] focus-visible:ring-[var(--dash-amber)] font-dash-mono text-[12px]"
                   />
@@ -318,6 +394,8 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
                   <Input
                     id="vehicle_model"
                     name="vehicle_model"
+                    value={vehicleModel}
+                    onChange={(e) => setVehicleModel(e.target.value)}
                     placeholder="Civic"
                     className="mt-1 border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-text)] placeholder:text-[var(--dash-text-muted)] focus-visible:border-[var(--dash-amber)] focus-visible:ring-[var(--dash-amber)] font-dash-mono text-[12px]"
                   />
@@ -327,6 +405,8 @@ export default function CreateJobButton({ trigger }: CreateJobButtonProps) {
                   <Input
                     id="vehicle_color"
                     name="vehicle_color"
+                    value={vehicleColor}
+                    onChange={(e) => setVehicleColor(e.target.value)}
                     placeholder="Silver"
                     className="mt-1 border-[var(--dash-border)] bg-[var(--dash-surface)] text-[var(--dash-text)] placeholder:text-[var(--dash-text-muted)] focus-visible:border-[var(--dash-amber)] focus-visible:ring-[var(--dash-amber)] font-dash-mono text-[12px]"
                   />

@@ -458,6 +458,7 @@ function MockPayment({ business, bookingData, lang = 'en', user }: { business: a
 
     console.log('Submitting to create-booking')
     console.log('📤 Sending to API:', {
+      leadId: bookingData?.leadId ?? null,
       saveVehicle: bookingData?.saveVehicle,
       saveAddress: bookingData?.saveAddress,
       userId: bookingData?.userId ?? user?.id,
@@ -467,6 +468,7 @@ function MockPayment({ business, bookingData, lang = 'en', user }: { business: a
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...bookingData,
+        leadId: bookingData?.leadId ?? null,
         saveVehicle: bookingData?.saveVehicle,
         saveAddress: bookingData?.saveAddress,
         userId: user?.id ?? bookingData?.userId ?? null,
@@ -736,6 +738,7 @@ function StripePaymentForm({ business, bookingData, lang = 'en', user, paymentIn
       // Payment succeeded - create booking
       console.log('Submitting to create-booking')
       console.log('📤 Sending to API:', {
+        leadId: bookingData?.leadId ?? null,
         saveVehicle: bookingData?.saveVehicle,
         saveAddress: bookingData?.saveAddress,
         userId: bookingData?.userId ?? user?.id,
@@ -745,6 +748,7 @@ function StripePaymentForm({ business, bookingData, lang = 'en', user, paymentIn
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...bookingData,
+          leadId: bookingData?.leadId ?? null,
           saveVehicle: bookingData?.saveVehicle,
           saveAddress: bookingData?.saveAddress,
           userId: user?.id ?? bookingData?.userId ?? null,
@@ -853,6 +857,7 @@ function NoPaymentOption({ business, bookingData, lang = 'en', user }: { busines
     try {
       console.log('Submitting to create-booking')
       console.log('📤 Sending to API:', {
+        leadId: bookingData?.leadId ?? null,
         saveVehicle: bookingData?.saveVehicle,
         saveAddress: bookingData?.saveAddress,
         userId: bookingData?.userId ?? user?.id,
@@ -862,6 +867,7 @@ function NoPaymentOption({ business, bookingData, lang = 'en', user }: { busines
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...bookingData,
+          leadId: bookingData?.leadId ?? null,
           saveVehicle: bookingData?.saveVehicle,
           saveAddress: bookingData?.saveAddress,
           userId: user?.id ?? bookingData?.userId ?? null,
