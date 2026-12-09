@@ -94,12 +94,17 @@ export default function BookingForm({
   const slotTakenHandled = useRef(false)
   const t = getCustomerBookingTranslations((lang ?? 'en') as CustomerBookingLang)
 
-  // When coming from a full quote (detailer entered contact + vehicle/condition), skip to Date & Time (step 5)
-  const hasFullQuote = quote && typeof quote.vehicle_type === 'string' && (quote.customer_name != null || quote.customer_email != null)
+  // When coming from a full quote (detailer entered contact + vehicle/condition), skip to Date & Time (step 5).
+  // Get a Quote modal quotes have vehicle but NO contact — must start at step 1 so name/email/phone are collected.
+  const quoteHasContact = Boolean(
+    (quote?.customer_name && String(quote.customer_name).trim()) ||
+    (quote?.customer_email && String(quote.customer_email).trim())
+  )
+  const hasFullQuote = Boolean(quote && typeof quote.vehicle_type === 'string' && quoteHasContact)
   const defaultCondition = (business.condition_config?.enabled && business.condition_config.tiers && business.condition_config.tiers.length > 0)
     ? (business.condition_config.tiers[0].id || 'clean')
     : 'clean'
-  const initialStep: BookingStep = hasFullQuote ? 5 : quote ? 2 : 1
+  const initialStep: BookingStep = hasFullQuote ? 5 : quote && quoteHasContact ? 2 : 1
 
   const [currentStep, setCurrentStep] = useState<BookingStep>(initialStep)
   const [leadId, setLeadId] = useState<string | null>(null)
@@ -392,18 +397,21 @@ export default function BookingForm({
     }
   }, [leadId, currentStep])
 
-  // If quote provided, auto-create lead on mount to skip step 1 (use whatever contact info is available)
+  // If quote has real contact info, auto-create lead on mount (never use Unknown / temp.booking placeholders)
   useEffect(() => {
     async function createLeadFromQuote() {
       if (!quote || leadId) return
+      const name = formData.name?.trim()
+      const email = formData.email?.trim()
+      if (!name && !email) return
       try {
         const response = await fetch('/api/booking/create-lead', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             businessId: business.id,
-            name: (formData.name && formData.name.trim()) || 'Unknown',
-            email: (formData.email && formData.email.trim()) || null,
+            name: name || email,
+            email: email || null,
             phone: formData.phone || null,
             source: 'quote',
             interested_in_service_id: service.id,
@@ -451,46 +459,66 @@ export default function BookingForm({
         return
       }
 
-      const response = await fetch('/api/booking/create-lead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          businessId: business.id,
-          name: formData.name.trim(),
-          email: formData.email.trim(),
-          phone: formData.phone, // Already stored as digits only
-          smsConsent: formData.smsConsent,
-          serviceId: service.id,
-          serviceName: service.name,
-          servicePrice: service.base_price || service.price || 0,
-        }),
-      })
-
-      if (!response.ok) {
-        let errorMessage = `Failed to create lead (${response.status})`
-        try {
-          const errorData = await response.json()
-          console.error('Create lead error response:', errorData)
-          errorMessage = errorData.error || errorData.details?.message || errorData.details?.hint || errorMessage
-        } catch (parseError) {
-          // If JSON parsing fails, try to get text
-          try {
-            const errorText = await response.text()
-            console.error('Create lead error (text):', errorText)
-            errorMessage = errorText || errorMessage
-          } catch (textError) {
-            console.error('Create lead error (status):', response.status, response.statusText)
-            errorMessage = `${response.status} ${response.statusText}`
-          }
+      // If a quote already created a lead, update it with real contact instead of creating another
+      if (leadId) {
+        const updateRes = await fetch('/api/booking/update-lead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            leadId,
+            step: 1,
+            data: {
+              name: formData.name.trim(),
+              email: formData.email.trim(),
+              phone: formData.phone,
+            },
+          }),
+        })
+        if (!updateRes.ok) {
+          throw new Error('Failed to update lead contact info')
         }
-        throw new Error(errorMessage)
-      }
+      } else {
+        const response = await fetch('/api/booking/create-lead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            businessId: business.id,
+            name: formData.name.trim(),
+            email: formData.email.trim(),
+            phone: formData.phone, // Already stored as digits only
+            smsConsent: formData.smsConsent,
+            serviceId: service.id,
+            serviceName: service.name,
+            servicePrice: service.base_price || service.price || 0,
+          }),
+        })
 
-      const result = await response.json()
-      if (!result.lead || !result.lead.id) {
-        throw new Error('Invalid response from server')
+        if (!response.ok) {
+          let errorMessage = `Failed to create lead (${response.status})`
+          try {
+            const errorData = await response.json()
+            console.error('Create lead error response:', errorData)
+            errorMessage = errorData.error || errorData.details?.message || errorData.details?.hint || errorMessage
+          } catch (parseError) {
+            // If JSON parsing fails, try to get text
+            try {
+              const errorText = await response.text()
+              console.error('Create lead error (text):', errorText)
+              errorMessage = errorText || errorMessage
+            } catch (textError) {
+              console.error('Create lead error (status):', response.status, response.statusText)
+              errorMessage = `${response.status} ${response.statusText}`
+            }
+          }
+          throw new Error(errorMessage)
+        }
+
+        const result = await response.json()
+        if (!result.lead || !result.lead.id) {
+          throw new Error('Invalid response from server')
+        }
+        setLeadId(result.lead.id)
       }
-      setLeadId(result.lead.id)
       setCurrentStep(2) // Step 2: Vehicle Selection
     } catch (err: any) {
       setError(err.message || 'Failed to start booking. Please try again.')
@@ -507,27 +535,31 @@ export default function BookingForm({
     }
     setError(null)
 
-    // Safety net — if quote path skipped step 1 and leadId still null, create lead now
+    // Safety net — only create a lead here when we already have real contact (never Unknown / temp.booking)
     if (!leadId && business.id && service?.id) {
-      try {
-        const res = await fetch('/api/booking/create-lead', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            businessId: business.id,
-            name: (formData.name && formData.name.trim()) || 'Unknown',
-            email: (formData.email && formData.email.trim()) || null,
-            phone: formData.phone || null,
-            source: 'online_booking',
-            serviceId: service.id,
-            serviceName: service.name,
-            servicePrice: service.base_price ?? service.price ?? 0,
-          }),
-        })
-        const data = await res.json()
-        if (data.lead?.id) setLeadId(data.lead.id)
-      } catch (err) {
-        console.error('Error creating lead at step 2:', err)
+      const name = formData.name?.trim()
+      const email = formData.email?.trim()
+      if (name || email) {
+        try {
+          const res = await fetch('/api/booking/create-lead', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              businessId: business.id,
+              name: name || email,
+              email: email || null,
+              phone: formData.phone || null,
+              source: 'online_booking',
+              serviceId: service.id,
+              serviceName: service.name,
+              servicePrice: service.base_price ?? service.price ?? 0,
+            }),
+          })
+          const data = await res.json()
+          if (data.lead?.id) setLeadId(data.lead.id)
+        } catch (err) {
+          console.error('Error creating lead at step 2:', err)
+        }
       }
     }
 
@@ -691,7 +723,7 @@ export default function BookingForm({
         return
       }
 
-      // Update lead with address and vehicle/asset details so they're stored on the lead
+      // Update lead with address, vehicle, and contact so Unknown/temp placeholders get overwritten
       if (leadId) {
         await fetch('/api/booking/update-lead', {
           method: 'POST',
@@ -700,6 +732,9 @@ export default function BookingForm({
             leadId,
             step: 7,
             data: {
+              name: formData.name.trim(),
+              email: formData.email.trim(),
+              phone: formData.phone || null,
               address: formData.address.trim(),
               city: formData.city.trim(),
               state: formData.state.trim(),

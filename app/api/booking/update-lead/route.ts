@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { normalizePhoneNumber } from '@/lib/utils/phone'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Step 7: address and vehicle/asset details (collected before checkout)
+    // Step 7: address, vehicle/asset details, and contact (overwrite Unknown/temp placeholders)
     if (step === 7 && data) {
       if (data.address != null) updateData.address = data.address
       if (data.city != null) updateData.city = data.city
@@ -86,6 +87,31 @@ export async function POST(request: NextRequest) {
       if (data.vehicleType != null) updateData.vehicle_type = data.vehicleType
       if (data.vehicleColor != null) updateData.vehicle_color = data.vehicleColor
       if (data.condition != null) updateData.vehicle_condition = data.condition
+      if (typeof data.name === 'string' && data.name.trim()) {
+        updateData.name = data.name.trim()
+      }
+      if (typeof data.email === 'string' && data.email.trim()) {
+        updateData.email = data.email.trim()
+      }
+      if (data.phone != null && String(data.phone).trim()) {
+        updateData.phone = normalizePhoneNumber(String(data.phone)) ?? String(data.phone).trim()
+      }
+    }
+
+    // Allow contact updates whenever provided (e.g. quote path after step 1)
+    if (data && (step === 1 || step === 6)) {
+      if (typeof data.name === 'string' && data.name.trim()) {
+        updateData.name = data.name.trim()
+      }
+      if (typeof data.email === 'string' && data.email.trim()) {
+        updateData.email = data.email.trim()
+      }
+      if (data.phone != null && String(data.phone).trim()) {
+        updateData.phone = normalizePhoneNumber(String(data.phone)) ?? String(data.phone).trim()
+      }
+      if (data.notes != null && step === 6) {
+        updateData.notes = data.notes
+      }
     }
 
     if (data?.scheduledDate && data?.scheduledTime) {
