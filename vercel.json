@@ -3,20 +3,5 @@
   "buildCommand": "npm run build",
   "installCommand": "npm install",
   "devCommand": "npm run dev",
-  "regions": ["iad1"],
-  "crons": [
-    {
-      "path": "/api/cron/process-sequences",
-      "schedule": "0 * * * *"
-    },
-    {
-      "path": "/api/cron/process-review-requests",
-      "schedule": "0 * * * *"
-    },
-    {
-      "path": "/api/cron/send-signup-recovery",
-      "schedule": "0 * * * *"
-    }
-  ]
+  "regions": ["iad1"]
 }
-
